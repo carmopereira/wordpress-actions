@@ -15,6 +15,10 @@ on:
         description: Folder with the WordPress.org banner, icon and screenshots.
         type: string
         default: .wordpress-org
+      wporg-slug:
+        description: Plugin slug on WordPress.org, if it is not the repository name.
+        type: string
+        default: ''
     secrets:
       WORDPRESS_SVN_USERNAME:
         required: false
@@ -105,6 +109,7 @@ jobs:
         with:
           dry-run: ${{ github.ref_type != 'tag' }}
         env:
+          SLUG: ${{ inputs.wporg-slug || github.event.repository.name }}
           SVN_USERNAME: ${{ secrets.WORDPRESS_SVN_USERNAME }}
           SVN_PASSWORD: ${{ secrets.WORDPRESS_SVN_PASSWORD }}
           VERSION: ${{ steps.version.outputs.version }}

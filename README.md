@@ -59,6 +59,7 @@ jobs:
 
 - `wporg` (por omissão `false`): publica no WordPress.org. O Plugin Check tem de passar sem erros.
 - `assets-dir` (por omissão `.wordpress-org`): pasta com banner, ícone e screenshots.
+- `wporg-slug` (por omissão o nome do repositório): slug no WordPress.org, quando é diferente.
 
 ## Requisitos
 
