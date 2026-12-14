@@ -1,40 +1,126 @@
 name: WordPress Plugin Build & Deploy
 
+# Reusable workflow, see README.md.
+# On a tag: builds the plugin, publishes it and creates a GitHub release.
+# On anything else (manual run): dry run, only builds the zip and checks it.
+
 on:
   workflow_call:
+    inputs:
+      wporg:
+        description: Publish to WordPress.org. Leave off for plugins that are only on GitHub.
+        type: boolean
+        default: false
+      assets-dir:
+        description: Folder with the WordPress.org banner, icon and screenshots.
+        type: string
+        default: .wordpress-org
     secrets:
       WORDPRESS_SVN_USERNAME:
-        required: true
+        required: false
       WORDPRESS_SVN_PASSWORD:
-        required: true
-  workflow_dispatch: # Allows manual trigger
+        required: false
 
 jobs:
   build-deploy:
-    name: Build & Push to SVN
+    name: Build & Deploy
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SLUG: ${{ github.event.repository.name }}
+      IS_TAG: ${{ github.ref_type == 'tag' }}
+      ASSETS_DIR: ${{ inputs.assets-dir }}
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      # Optional: If you use NPM for assets, build them first
-      # - name: Install NPM dependencies & Build
-      #   run: |
-      #     npm install
-      #     npm run build
+      - name: Check Version, Stable tag, Changelog and git tag match
+        id: version
+        run: |
+          version=$(sed -n 's/^ \* Version: *//p' "$SLUG.php" | tr -d '[:space:]')
+          stable_tag=$(sed -n 's/^Stable tag: *//p' readme.txt | tr -d '[:space:]')
+          changelog=$(awk '/^== Changelog ==/{f=1; next} f && /^= /{gsub(/[= \r]/, ""); print; exit}' readme.txt)
+          tag=$version
+          if [ "$IS_TAG" = true ]; then tag="${GITHUB_REF_NAME#v}"; fi
+          echo "version=$version readme=$stable_tag changelog=$changelog tag=$tag"
+          if [ -z "$version" ] || [ "$version" != "$stable_tag" ] || [ "$version" != "$changelog" ] || [ "$version" != "$tag" ]; then
+            echo "::error::Version ($version), Stable tag ($stable_tag), top Changelog entry ($changelog) and git tag ($tag) must be the same."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Build WordPress Plugin Zip
-        id: build_zip
-        uses: 10up/action-wordpress-plugin-asset-update@stable
-        # This prepares the assets and can be used to generate a ZIP artifact
+      - uses: actions/setup-node@v7
+        if: hashFiles('package-lock.json') != ''
+        with:
+          node-version: 24
+          cache: npm
 
-      - name: WordPress Plugin Scanner
-        uses: 10up/wordpress-scanner-action@main
-        # It's good practice to scan right before the final push
+      # --ignore-scripts skips "prebuild", which would bump the version.
+      - name: Build
+        if: hashFiles('package-lock.json') != ''
+        run: |
+          npm ci
+          npm run build --if-present --ignore-scripts
 
-      - name: Deploy to WordPress.org SVN
-        uses: 10up/action-wordpress-plugin-deploy@stable
+      # Two copies: the GitHub zip has everything, the WordPress.org one
+      # leaves out what .distignore lists (such as the GitHub updater).
+      - name: Package
+        run: |
+          github="$RUNNER_TEMP/github"
+          wporg="$RUNNER_TEMP/wporg"
+          mkdir -p "$github" "$wporg"
+
+          if [ -f package-lock.json ]; then
+            npx wp-scripts plugin-zip
+            unzip -q "$SLUG.zip" -d "$github"
+          else
+            rsync -a --exclude='.*' --exclude="/$ASSETS_DIR" ./ "$github/$SLUG/"
+            (cd "$github" && zip -qr "$GITHUB_WORKSPACE/$SLUG.zip" "$SLUG")
+          fi
+          test -f "$github/$SLUG/$SLUG.php"
+
+          touch "$RUNNER_TEMP/distignore"
+          if [ -f .distignore ]; then cp .distignore "$RUNNER_TEMP/distignore"; fi
+          rsync -a --exclude-from="$RUNNER_TEMP/distignore" "$github/$SLUG" "$wporg/"
+          (cd "$wporg" && zip -qr "$GITHUB_WORKSPACE/$SLUG-wporg.zip" "$SLUG")
+          unzip -l "$GITHUB_WORKSPACE/$SLUG-wporg.zip"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.SLUG }}-${{ steps.version.outputs.version }}
+          path: |
+            ${{ env.SLUG }}.zip
+            ${{ env.SLUG }}-wporg.zip
+
+      - name: Plugin Check
+        if: inputs.wporg
+        uses: WordPress/plugin-check-action@v1
+        with:
+          build-dir: ${{ runner.temp }}/wporg/${{ env.SLUG }}
+          ignore-warnings: true
+
+      # Pinned to a commit (2.3.0) because it receives the SVN password.
+      - name: Deploy to WordPress.org
+        if: inputs.wporg
+        uses: 10up/action-wordpress-plugin-deploy@54bd289b8525fd23a5c365ec369185f2966529c2
+        with:
+          dry-run: ${{ github.ref_type != 'tag' }}
         env:
           SVN_USERNAME: ${{ secrets.WORDPRESS_SVN_USERNAME }}
           SVN_PASSWORD: ${{ secrets.WORDPRESS_SVN_PASSWORD }}
-          # The action will automatically detect the version from your plugin's main PHP file
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD_DIR: ${{ runner.temp }}/wporg/${{ env.SLUG }}
+
+      - name: GitHub release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          awk -v v="$VERSION" '
+            { sub(/\r$/, "") }
+            $0 == "= " v " =" { f = 1; next }
+            f && /^(= |== )/ { exit }
+            f && NF { print }
+          ' readme.txt > "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" "$SLUG.zip" \
+            --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag

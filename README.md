@@ -1,7 +1,7 @@
 # workflows disponíveis
 
 - Wordpress Coding Standards
-- Re-usable WordPress Actions
+- Build & Deploy
 
 # WordPress Coding Standards
 
@@ -25,39 +25,49 @@ Ignora minified files
 Configurado para jQuery e wp globals
 Ignora minified files
 
-# Re-usable WordPress Actions (ainda em fase de teste)
+# Build & Deploy
 
-Reusable GitHub Actions workflows para desenvolvimento de plugins WordPress com auto-detecção.
+`build-and-deploy.yml` constrói o plugin, publica-o e cria a release no GitHub.
 
-## Quick Start
+| Como arranca | O que faz |
+|---|---|
+| Push de uma tag (`1.2.3` ou `v1.2.3`) | Publica no WordPress.org (se `wporg: true`) e cria a release no GitHub com o zip |
+| Manual (**Actions → Run workflow**) | Ensaio: só constrói e verifica; os zips ficam nos artifacts |
 
-No teu plugin, cria `.github/workflows/ci.yml`:
+Em cada plugin, cria `.github/workflows/deploy.yml`:
+
 ```yaml
-name: CI/CD
+name: Deploy
 
 on:
   push:
-    branches: [ main ]
-    tags: [ '*' ]
+    tags: ['*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
-  workflow:
-    uses: gamersgrass/wordpress-actions/.github/workflows/reusable-wordpress-plugin-workflow-autodetect.yml@main
+  deploy:
+    uses: carmopereira/wordpress-actions/.github/workflows/build-and-deploy.yml@main
+    with:
+      wporg: true
     secrets: inherit
 ```
 
+## Opções
+
+- `wporg` (por omissão `false`): publica no WordPress.org. O Plugin Check tem de passar sem erros.
+- `assets-dir` (por omissão `.wordpress-org`): pasta com banner, ícone e screenshots.
+
 ## Requisitos
 
-### Headers no Plugin
-```php
-/**
- * Plugin Name: Nome do Plugin
- * Version: 1.0.0
- * Requires PHP: 8.1
- * Text Domain: nome-do-plugin
- */
-```
+- O repositório, a pasta e o ficheiro principal têm o nome do slug (`<slug>/<slug>.php`).
+- `Version`, `Stable tag`, entrada de topo do changelog e tag têm o mesmo número.
+- Para o WordPress.org, os secrets `WORDPRESS_SVN_USERNAME` e `WORDPRESS_SVN_PASSWORD` em cada repositório.
 
-### Organization Secrets
-- `WORDPRESS_SVN_USERNAME`
-- `WORDPRESS_SVN_PASSWORD`
+## O que vai no zip
+
+- Com `package-lock.json`: corre o `build` (sem o `prebuild`, que sobe a versão) e o `wp-scripts plugin-zip`.
+- Sem `package-lock.json`: todos os ficheiros, menos os começados por ponto e a pasta `assets-dir`.
+- O que estiver no `.distignore` fica de fora só no WordPress.org. Serve para o updater do GitHub.
